@@ -24120,10 +24120,38 @@ void main() {
     const sc=document.createElement("canvas");sc.width=sc.height=128;const sx=sc.getContext("2d"),gradient=sx.createRadialGradient(64,64,10,64,64,64);gradient.addColorStop(0,"rgba(0,0,0,.32)");gradient.addColorStop(.5,"rgba(0,0,0,.16)");gradient.addColorStop(1,"rgba(0,0,0,0)");sx.fillStyle=gradient;sx.fillRect(0,0,128,128);
     const shadowTexture=new CanvasTexture(sc);
     const shadowMat=new MeshBasicMaterial({map:shadowTexture,transparent:true,depthWrite:false,toneMapped:false,opacity:.67});
-    const grounding=new Group();grounding.name="contato_pneus_piso";truck.root.add(grounding);
-    for(const [x,z,w,d] of [[-.464,.605,.36,.41],[.464,.605,.36,.41],[0,-.736,.4,.35],[0,-.08,.92,1.55]]){
-      const m=new Mesh(new PlaneGeometry(w,d),shadowMat);m.rotation.x=-Math.PI/2;m.position.set(x,.005,z);grounding.add(m);
+    // Keep contact patches with the wheel hubs so equipment swaps hide them too.
+    // One draw call for all floor shadows, independent of pallet reparenting.
+    const footprint=new PlaneGeometry(1,1);
+    footprint.rotateX(-Math.PI/2);
+    const shadows=new InstancedMesh(footprint,shadowMat,world.pallets.length);
+    shadows.frustumCulled=false;
+    scene.add(shadows);
+    const pose=new Object3D();
+    world.syncShadows=()=>{
+      let count=0;
+      for(const p of world.pallets){
+        const height=Math.max(0,p.y||0);
+        if(height>=1.2)continue;
+        const size=cargoSize(p);
+        const scale=1.65*Math.sqrt(1-height/1.2);
+        pose.position.set(p.x,.005,p.z);
+        pose.rotation.y=p.yaw;
+        pose.scale.set(size.width*scale,1,size.depth*scale);
+        pose.updateMatrix();
+        shadows.setMatrixAt(count++,pose.matrix);
+      }
+      shadows.count=count;
+      shadows.instanceMatrix.needsUpdate=true;
+    };
+    function patch(parent,x,y,z,w,d){
+      const m=new Mesh(new PlaneGeometry(w,d),shadowMat);
+      m.rotation.x=-Math.PI/2;m.position.set(x,y,z);parent.add(m);
     }
+    for(const w of [...truck.fronts,...truck.rear]){
+      patch(w.hub,0,.006-w.r,0,w.r*1.95,w.r*2.3);
+    }
+    patch(truck.root,0,.005,-.08,1.56,2.68);
     return group;
   }
   function createRealismPipeline(renderer,scene,camera,mobile){
@@ -24402,7 +24430,12 @@ void main() {
       const N=opts.around||80, L=opts.along||64, p=[], uv=[], idx=[];
       for(let j=0;j<=L;j++){
         const t=j/L, k=t*(profiles.length-1), a=Math.min(profiles.length-2,Math.floor(k)), q=smooth(k-a);
-        const r=profiles[a].map((v,i)=>mix(v,profiles[a+1][i],q));
+        const r=profiles[a].map((v,i)=>{
+          const u=k-a,b=profiles[a+1][i];
+          const left=(b-profiles[Math.max(0,a-1)][i])*.5;
+          const right=(profiles[Math.min(profiles.length-1,a+2)][i]-v)*.5;
+          return mix(v,b,q)+u*(1-u)*((1-u)*left-u*right);
+        });
         for(let i=0;i<=N;i++){
           const theta=(i/N-.5)*Math.PI*2;
           const fold=opts.fold ? opts.fold*(Math.sin(theta*9+r[0]*54)+.4*Math.sin(theta*17-r[0]*42))*Math.pow(Math.sin(Math.PI*t),2):0;
@@ -24416,6 +24449,21 @@ void main() {
     const torso = new Group(); torso.name="uniforme_e_torax"; root.add(torso); articulated.push(torso);
     const shirtCanvas=document.createElement("canvas");shirtCanvas.width=512;shirtCanvas.height=1024;
     const sx=shirtCanvas.getContext("2d");sx.fillStyle="#adb846";sx.fillRect(0,0,512,1024);sx.fillStyle="#22456a";sx.fillRect(0,665,512,359);sx.fillStyle="#a9ada8";sx.fillRect(0,555,512,110);
+    // Stitching, side shading and folds follow the UVs of the uniform.
+    for(const y of [550,563,655,669]){
+      sx.fillStyle='rgba(24,36,43,.35)';
+      for(let x=0;x<512;x+=4)sx.fillRect(x,y,2.8,2);
+    }
+    for(const x of [128,384]){
+      const shade=sx.createLinearGradient(x-74,0,x+74,0);
+      shade.addColorStop(0,'rgba(24,27,20,0)');shade.addColorStop(.5,'rgba(24,27,20,.29)');shade.addColorStop(1,'rgba(24,27,20,0)');
+      sx.fillStyle=shade;sx.fillRect(x-74,0,148,1024);
+    }
+    for(let i=0;i<17;i++){
+      const y=696+i*19;
+      sx.strokeStyle='rgba(6,19,36,.15)';sx.lineWidth=5;
+      sx.beginPath();sx.moveTo(126,y);sx.quadraticCurveTo(195,y+38,252,y-9);sx.stroke();
+    }
     const stripeGlowCanvas=document.createElement("canvas");stripeGlowCanvas.width=512;stripeGlowCanvas.height=1024;
     const sg=stripeGlowCanvas.getContext("2d");
     const stripeGrad=sg.createLinearGradient(0,550,0,670);stripeGrad.addColorStop(0,'rgba(170,190,210,0.0)');stripeGrad.addColorStop(.18,'rgba(232,240,246,.88)');stripeGrad.addColorStop(.5,'rgba(250,252,255,1)');stripeGrad.addColorStop(.82,'rgba(232,240,246,.88)');stripeGrad.addColorStop(1,'rgba(170,190,210,0.0)');
@@ -24424,7 +24472,7 @@ void main() {
     const shirtMap=new CanvasTexture(shirtCanvas);shirtMap.colorSpace=SRGBColorSpace;shirtMap.anisotropy=8;
     const stripeGlowMap=new CanvasTexture(stripeGlowCanvas);stripeGlowMap.colorSpace=SRGBColorSpace;stripeGlowMap.anisotropy=8;
     const shirt=new MeshStandardMaterial({map:shirtMap,roughness:.94,bumpMap:weave,bumpScale:.0007,emissive:'#f4f8ff',emissiveMap:stripeGlowMap,emissiveIntensity:.06,envMapIntensity:.92});
-    rings(torso,[[1.115,.17,.113,-.255],[1.15,.185,.125,-.25],[1.22,.193,.132,-.248],[1.31,.19,.13,-.24],[1.40,.191,.123,-.225],[1.49,.205,.114,-.218],[1.54,.203,.096,-.215],[1.575,.151,.077,-.214],[1.595,.059,.052,-.212]],shirt,{fold:.025});
+    rings(torso,[[1.115,.17,.113,-.255],[1.15,.185,.125,-.25],[1.22,.193,.132,-.248],[1.31,.19,.13,-.24],[1.40,.191,.123,-.225],[1.49,.205,.114,-.218],[1.54,.217,.099,-.215],[1.575,.151,.077,-.214],[1.595,.059,.052,-.212]],shirt,{fold:.014});
     sweep(torso,[[0,1.578,-.211],[0,1.628,-.206],[0,1.674,-.201]],[[.058,.049],[.051,.047],[.055,.05]],skin,{along:20});
     const collar=mesh(torso,new TorusGeometry(.058,.009,12,64),navy,0,1.595,-.212);collar.rotation.x=Math.PI/2;collar.scale.y=.89;
     for(let side of [-1,1])stroke(torso,[[side*.178,1.18,-.22],[side*.193,1.31,-.213],[side*.188,1.43,-.216],[side*.183,1.52,-.21]],.00085,seamMat);
@@ -24473,13 +24521,13 @@ void main() {
     const lipMat=new MeshStandardMaterial({color:"#b37e66",roughness:.8});
     const mouthMat=new MeshStandardMaterial({color:"#775343",roughness:.96});
     const earMat=new MeshStandardMaterial({color:"#b38363",roughness:.86});
-    const eyeWhite=new MeshStandardMaterial({color:"#dcd8ce",roughness:.18,envMapIntensity:.65});
+    const eyeWhite=new MeshStandardMaterial({color:"#c3b8aa",roughness:.18,envMapIntensity:.65});
     const irisMat=new MeshStandardMaterial({color:"#59482f",roughness:.24});
     const irisRim=new MeshStandardMaterial({color:"#3f352b",roughness:.5});
     const pupilMat=new MeshStandardMaterial({color:"#181a18",roughness:.32});
     const glintMat=new MeshBasicMaterial({color:"#eeeae0"});
     const scalpMat=new MeshStandardMaterial({color:"#5a4939",map:texture("hair",512),bumpMap:texture("hair",256),bumpScale:.00028,roughness:.89,metalness:0});
-    const profiles=[[-.138,.023,.031,-.012],[-.126,.044,.057,.002],[-.105,.064,.075,-.002],[-.075,.078,.088,-.01],[-.042,.087,.102,-.018],[-.012,.089,.108,-.024],[.026,.088,.108,-.025],[.065,.085,.102,-.026],[.101,.075,.085,-.027],[.129,.048,.054,-.028],[.145,0,0,-.028]];
+    const profiles=[[-.138,.023,.031,-.012],[-.126,.044,.062,.005],[-.105,.064,.075,-.002],[-.075,.078,.088,-.01],[-.042,.087,.102,-.018],[-.012,.089,.108,-.024],[.026,.088,.108,-.025],[.065,.085,.102,-.026],[.101,.075,.085,-.027],[.129,.048,.054,-.028],[.145,0,0,-.028]];
     function profileAt(y){
       let a=0;while(a<profiles.length-2&&y>profiles[a+1][0])a++;
       const b=a+1,p=profiles[a],q=profiles[b],dy=q[0]-p[0],t=Math.max(0,Math.min(1,(y-p[0])/dy));
@@ -24491,13 +24539,13 @@ void main() {
       })];
     }
     function relief(x,y){
-      const bridge=.021*gauss(x,0,.013)*gauss(y,-.014,.034);
-      const tip=.025*gauss(x,0,.018)*gauss(y,-.036,.014);
-      const wings=.011*(gauss(x,-.014,.008)+gauss(x,.014,.008))*gauss(y,-.046,.009);
-      const sockets=-.0085*(gauss(x,-.033,.021)+gauss(x,.033,.021))*gauss(y,.009,.014);
+      const bridge=.013*gauss(x,0,.013)*gauss(y,-.014,.034);
+      const tip=.017*gauss(x,0,.018)*gauss(y,-.036,.014);
+      const wings=.009*(gauss(x,-.014,.008)+gauss(x,.014,.008))*gauss(y,-.046,.009);
+      const sockets=-.005*(gauss(x,-.033,.021)+gauss(x,.033,.021))*gauss(y,.009,.014);
       const brows=.004*(gauss(x,-.033,.023)+gauss(x,.033,.023))*gauss(y,.029,.009);
-      const cheeks=.0035*(gauss(x,-.049,.026)+gauss(x,.049,.026))*gauss(y,-.025,.025);
-      const oral=.007*gauss(x,0,.034)*gauss(y,-.076,.023);
+      const cheeks=.006*(gauss(x,-.049,.026)+gauss(x,.049,.026))*gauss(y,-.025,.025);
+      const oral=.009*gauss(x,0,.034)*gauss(y,-.076,.023);
       const chin=.008*gauss(x,0,.037)*gauss(y,-.11,.014);
       return bridge+tip+wings+sockets+brows+cheeks+oral+chin;
     }
@@ -24505,7 +24553,7 @@ void main() {
       const p=profileAt(y),co=Math.sqrt(Math.max(0,1-Math.pow(x/Math.max(.001,p[1]),2)));
       return p[3]+co*p[2]+Math.pow(co,4)*relief(x,y);
     }
-    const hp=[],hu=[],hi=[],W=144,H=128;
+    const hp=[],hu=[],hi=[],W=208,H=160;
     for(let j=0;j<=H;j++){
       const y=mix(-.138,.145,j/H),p=profileAt(y);
       for(let i=0;i<=W;i++){
@@ -24523,16 +24571,46 @@ void main() {
     };
     for(const s of [-1,1]){skinTint(s*.045,-.033,52,84,"rgba(165,72,55,.12)");skinTint(s*.033,.006,40,40,"rgba(108,78,62,.08)");skinTint(s*.034,-.012,38,25,"rgba(126,94,73,.07)");}
     skinTint(0,-.035,25,40,"rgba(191,93,70,.10)");skinTint(0,.05,72,76,"rgba(235,189,144,.08)");
-    faceMat.map=new CanvasTexture(fc);faceMat.map.colorSpace=SRGBColorSpace;faceMat.map.anisotropy=8;
+    // Blend short beard growth into the same UV surface as the cheeks and chin.
+    const ramp=t=>smooth(MathUtils.clamp(t,0,1));
+    let grain=907;
+    const noise=()=>((grain=1664525*grain+1013904223>>>0)/4294967296);
+    const pixels=fx.getImageData(0,0,1024,1024);
+    for(let row=0;row<1024;row++){
+      const y=.145-row*.283/1024, radius=profileAt(y)[1];
+      for(let col=0;col<1024;col++){
+        const a=Math.abs(col/1024-.5)*Math.PI*2,x=Math.sin(a)*radius;
+        const side=ramp((1.84-a)/.48);
+        const line=-.091+.109*Math.pow(Math.min(1,a/1.49),1.55);
+        const jaw=ramp((line-y+.012)/.026)*ramp((y+.14)/.015);
+        const lip=gauss(x,0,.03)*gauss(y,-.079,.012);
+        const moustache=gauss(y,-.063-.011*Math.pow(x/.033,2),.007)*ramp((.039-x)/.012);
+        const density=side*Math.min(1,jaw*(1-lip)+moustache*.92);
+        const shade=1-density*(.46+.39*noise())-.16*ramp((y-.011)/.048);
+        const k=4*(row*1024+col);
+        for(let c=0;c<3;c++)pixels.data[k+c]*=shade;
+      }
+    }
+    fx.putImageData(pixels,0,0);
+    for(const side of [-1,1]){
+      skinTint(side*.032,.012,52,62,'rgba(74,38,24,.34)');
+      skinTint(side*.018,-.048,15,22,'rgba(98,43,28,.36)');
+      skinTint(side*.05,-.019,42,58,'rgba(181,79,58,.22)');
+    }
+    skinTint(0,-.055,32,16,'rgba(84,40,30,.34)');
+    skinTint(0,-.092,39,20,'rgba(65,36,23,.38)');
+        faceMat.map=new CanvasTexture(fc);faceMat.map.colorSpace=SRGBColorSpace;faceMat.map.anisotropy=8;
     const face=mesh(head,headGeometry,faceMat);face.name="rosto_pele_anatomica";
+    head.scale.set(.93,.89,.91);
+    const eyes=new Group();head.add(eyes);articulated.push(eyes);
     root.userData.faceLoaded=true;root.userData.headStyle="textured-anatomical";
     function followFace(points,offset=.001){return points.map(([x,y])=>[x,y,faceZ(x,y)+offset]);}
     for(const side of [-1,1]){
       const cx=side*.033,cy=.009,half=.0148;
       function eyePoint(u,v){
-        const x=cx+half*u,envelope=Math.pow(Math.max(0,1-u*u),.7),tilt=-side*u*.0012;
-        const low=-.0052*envelope+tilt,high=.0066*envelope+tilt,y=cy+mix(low,high,v);
-        return [x,y,faceZ(x,y)+.0014+.0052*envelope*Math.sin(Math.PI*v)];
+        const x=cx+half*u,envelope=Math.pow(Math.max(0,1-u*u),.7),tilt=side*u*.0007;
+        const low=-.0041*envelope+tilt,high=.0056*envelope+tilt,y=cy+mix(low,high,v);
+        return [x,y,faceZ(x,y)+.0014+.0032*envelope*Math.sin(Math.PI*v)];
       }
       const ep=[],eu=[],buckets=[[],[],[],[]],NX=90,NY=36;
       for(let j=0;j<=NY;j++)for(let i=0;i<=NX;i++){
@@ -24542,21 +24620,21 @@ void main() {
         const k=j*(NX+1)+i;
         for(const tri of [[k,k+1,k+NX+1],[k+1,k+NX+2,k+NX+1]]){
           const x=tri.reduce((s,v)=>s+ep[v*3],0)/3-cx,y=tri.reduce((s,v)=>s+ep[v*3+1],0)/3-cy;
-          const d=Math.hypot(x,y),mat=d<.0023?3:d<.0047?1:d<.0052?2:0;buckets[mat].push(...tri);
+          const d=Math.hypot(x,y),mat=d<.0027?3:d<.0053?1:d<.0059?2:0;buckets[mat].push(...tri);
         }
       }
       const eg=new BufferGeometry();eg.setAttribute("position",new Float32BufferAttribute(ep,3));eg.setAttribute("uv",new Float32BufferAttribute(eu,2));eg.setIndex(buckets.flat());let start=0;
       buckets.forEach((list,m)=>{eg.addGroup(start,list.length,m);start+=list.length;});eg.computeVertexNormals();
-      const eye=mesh(head,eg,[eyeWhite,irisMat,irisRim,pupilMat]);eye.name=side<0?"olho_direito":"olho_esquerdo";
+      const eye=mesh(eyes,eg,[eyeWhite,irisMat,irisRim,pupilMat]);eye.name=side<0?"olho_direito":"olho_esquerdo";
       for(const edge of [0,1]){
         const points=[];for(let i=0;i<=24;i++)points.push(eyePoint(i/24*2-1,edge));
-        stroke(head,points,edge?.0011:.00085,skin,32);
+        stroke(eyes,points,edge?.0008:.00065,edge?mouthMat:skinWarm,32);
       }
       const eyelid=[];for(let i=0;i<=20;i++){
         const u=i/20*2-1,env=Math.pow(Math.max(0,1-u*u),.7);eyelid.push([cx+half*u,cy+.0094*env-side*u*.0012]);
       }
       stroke(head,followFace(eyelid,.00015),.00032,earMat,26);
-      const glint=eyePoint(-.085,.7);oval(head,[glint[0],glint[1],glint[2]+.0004],[.0007,.0007,.00035],glintMat);
+      const glint=eyePoint(-.085,.7);oval(eyes,[glint[0],glint[1],glint[2]+.0004],[.0007,.0007,.00035],glintMat);
       // Narrow eyebrows follow the brow bone and taper at their outside ends.
       const bp=[],bu=[],bi=[],N=40;
       for(let i=0;i<=N;i++){
@@ -24596,7 +24674,7 @@ void main() {
     const cp=[],cu=[],ci=[],CN=112,CM=54;
     for(let j=0;j<=CM;j++)for(let i=0;i<=CN;i++){
       const a=(i/CN-.5)*Math.PI*2,front=Math.max(0,Math.cos(a));
-      const hairline=-.048+.125*Math.pow(front,1.25)+.012*gauss(Math.abs(a),.72,.2);
+      const hairline=-.065+.142*Math.pow(front,1.25)+.012*gauss(Math.abs(a),.72,.2);
       const y=mix(.145,hairline,j/CM),p=profileAt(y),co=Math.cos(a),r=.0018*Math.sin(Math.PI*.5*j/CM);
       const x=Math.sin(a)*(p[1]+r),z=p[3]+co*(p[2]+r)+Math.pow(Math.max(0,co),4)*relief(x,y);
       cp.push(x,y+.0016,z);cu.push(i/CN,j/CM);
@@ -24604,33 +24682,11 @@ void main() {
     }
     const cg=new BufferGeometry();cg.setAttribute("position",new Float32BufferAttribute(cp,3));cg.setAttribute("uv",new Float32BufferAttribute(cu,2));cg.setIndex(ci);cg.computeVertexNormals();const hair=mesh(head,cg,scalpMat);hair.name="cabelo_curto_cor_uniforme";
 
-    // Full beard fitted directly to the sculpted face; lips remain uncovered.
-    const beardMat=new MeshStandardMaterial({color:"#514233",map:texture("hair",512),roughness:.85,bumpMap:texture("hair",256),bumpScale:.0004});
-    const beard=new Group();beard.name="barba_cheia";head.add(beard);
-    const bpos=[],buv=[],bix=[],BN=96,BM=58;
-    for(let j=0;j<=BM;j++)for(let i=0;i<=BN;i++){
-      const a=mix(-1.55,1.55,i/BN),v=j/BM;
-      const top=-.073+.09*Math.pow(Math.abs(Math.sin(a)),1.7);
-      const y=mix(top,-.146+.006*Math.abs(Math.sin(a)),v),p=profileAt(Math.max(-.137,y));
-      const thickness=.0015+.0055*Math.pow(Math.sin(Math.PI*v/2),.65),x=Math.sin(a)*(p[1]+thickness),co=Math.cos(a);
-      bpos.push(x,y,p[3]+co*(p[2]+thickness)+Math.pow(co,4)*relief(x,Math.max(-.137,y)));buv.push(i/BN,v);
-      if(i<BN&&j<BM){const k=j*(BN+1)+i;
-        const lipOpening=Math.abs(x)<.0315&&y>-.092&&y<-.066;
-        if(!lipOpening)bix.push(k,k+BN+1,k+1,k+1,k+BN+1,k+BN+2);
-      }
-    }
-    const beardGeometry=new BufferGeometry();beardGeometry.setAttribute("position",new Float32BufferAttribute(bpos,3));beardGeometry.setAttribute("uv",new Float32BufferAttribute(buv,2));beardGeometry.setIndex(bix);beardGeometry.computeVertexNormals();mesh(beard,beardGeometry,beardMat);
-    const mp=[],mu=[],mi=[],MN=64,MM=10;
-    for(let j=0;j<=MM;j++)for(let i=0;i<=MN;i++){
-      const u=i/MN*2-1,x=u*.031,t=j/MM,fade=Math.pow(Math.max(0,1-u*u),.6);
-      const y=-.0615-.011*Math.pow(Math.abs(u),1.3)-t*.007*fade;
-      mp.push(x,y,faceZ(x,y)+.0025+.001*Math.sin(Math.PI*t));mu.push(i/MN,t);
-      if(i<MN&&j<MM){const k=j*(MN+1)+i;mi.push(k,k+MN+1,k+1,k+1,k+MN+1,k+MN+2);}
-    }
-    const mg=new BufferGeometry();mg.setAttribute("position",new Float32BufferAttribute(mp,3));mg.setAttribute("uv",new Float32BufferAttribute(mu,2));mg.setIndex(mi);mg.computeVertexNormals();const moustache=mesh(beard,mg,beardMat);moustache.name="bigode";
+
     // Six-panel black baseball cap with a solid curved visor.
-    const cap=new Group();cap.name="bone_preto_corinthians";head.add(cap);
+    const cap=new Group();cap.name="bone_preto_corinthians";cap.position.y=-.003;cap.scale.set(.94,1,.97);head.add(cap);
     const capMat=new MeshStandardMaterial({color:"#121416",roughness:.96,bumpMap:weave,bumpScale:.00022});
+    capMat.side=DoubleSide;
     const capSeam=new MeshStandardMaterial({color:"#303235",roughness:1});
     function capPoint(a,p){return [Math.sin(a)*Math.sin(p)*.102,.059+Math.cos(p)*.103,-.028+Math.cos(a)*Math.sin(p)*.116];}
     const vp=[],vu=[],vi=[],VN=96,VM=42;
@@ -24643,18 +24699,19 @@ void main() {
       const points=[];for(let j=0;j<=20;j++){const p=capPoint(seam*Math.PI/3,Math.PI/2*j/20);p[1]+=.0005;points.push(p);}stroke(cap,points,.00055,capSeam,30);
     }
     oval(cap,[0,.163,-.028],[.006,.0025,.006],capMat);
+    const band=mesh(cap,new CylinderGeometry(.101,.101,.013,64),capMat,0,.055,-.028);band.scale.z=1.14;
     const rim=[];for(let i=0;i<=64;i++)rim.push(capPoint(i/64*Math.PI*2,Math.PI/2));stroke(cap,rim,.0018,capMat,72);
     const billPos=[],billUV=[],billIX=[],NX=64,NY=14,layerCount=(NX+1)*(NY+1);
     for(let layer=0;layer<2;layer++)for(let j=0;j<=NY;j++)for(let i=0;i<=NX;i++){
       const u=i/NX*2-1,t=j/NY,edge=Math.sqrt(Math.max(0,1-u*u)),x=u*.095;
-      const z=mix(.031+.050*edge,.031+.154*edge,t),y=.059-.016*t-.011*u*u-layer*.0035;
+      const z=mix(.006+.061*edge,.006+.161*edge,t),y=.059-.011*t-.011*u*u-layer*.0035;
       billPos.push(x,y,z);billUV.push(i/NX,t);
       if(i<NX&&j<NY){const k=layer*layerCount+j*(NX+1)+i;if(layer===0)billIX.push(k,k+NX+1,k+1,k+1,k+NX+1,k+NX+2);else billIX.push(k,k+1,k+NX+1,k+1,k+NX+2,k+NX+1);}
     }
     for(let i=0;i<NX;i++)for(const row of [0,NY]){const k=row*(NX+1)+i;billIX.push(k,k+1,k+layerCount,k+1,k+1+layerCount,k+layerCount);}
     const billGeo=new BufferGeometry();billGeo.setAttribute("position",new Float32BufferAttribute(billPos,3));billGeo.setAttribute("uv",new Float32BufferAttribute(billUV,2));billGeo.setIndex(billIX);billGeo.computeVertexNormals();const visor=mesh(cap,billGeo,capMat);visor.name="aba_curva";
     for(const t of [.72,.87]){
-      const pts=[];for(let i=0;i<=40;i++){const u=i/40*1.88-.94,edge=Math.sqrt(1-u*u);pts.push([u*.095,.059-.016*t-.011*u*u+.0006,mix(.031+.050*edge,.031+.154*edge,t)]);}stroke(cap,pts,.00038,capSeam,46);
+      const pts=[];for(let i=0;i<=40;i++){const u=i/40*1.88-.94,edge=Math.sqrt(1-u*u);pts.push([u*.095,.059-.011*t-.011*u*u+.0006,mix(.006+.061*edge,.006+.161*edge,t)]);}stroke(cap,pts,.00038,capSeam,46);
     }
     // Curved white lettering sits flush on the cap, with no floating rectangle.
     const badgeCanvas=document.createElement("canvas");badgeCanvas.width=768;badgeCanvas.height=320;
@@ -24722,11 +24779,11 @@ void main() {
     const leftHand=hand(1,"wheel"),rightHand=hand(-1,"lever");
     function arm(side){
       const upper=new Group(),lower=new Group();upper.name="braco_"+side;lower.name="antebraco_"+side;root.add(upper,lower);articulated.push(upper,lower);
-      oval(upper,[0,0,0],[.073,.13,.074],hiVis,"ombro_manga");
+      oval(upper,[0,.975,0],[.049,.151,.048],skin,"cotovelo");
       // Segments are built along +Y with a one-metre normalized axis; only axial
       // length changes during IK, preserving girth, cuff and wrist proportions.
       sweep(upper,[[0,0,0],[0,.27,0],[0,.64,0],[0,1,0]],[[.058,.063],[.073,.071],[.062,.061],[.049,.05]],skin,{along:30});
-      sweep(upper,[[0,0,0],[0,.14,0],[0,.36,0],[0,.55,0]],[[.073,.074],[.081,.08],[.078,.077],[.066,.067]],hiVis,{folds:.018,along:25});
+      sweep(upper,[[0,-.165,0],[0,0,0],[0,.36,0],[0,.55,0]],[[.012,.012],[.063,.065],[.077,.078],[.08,.079],[.08,.078],[.076,.076],[.066,.067]],hiVis,{folds:.006,along:42});
       sweep(upper,[[0,.49,0],[0,.53,0],[0,.57,0]],[[.069,.07],[.068,.069],[.066,.068]],navy,{along:8});
       sweep(lower,[[0,0,0],[0,.24,0],[0,.55,0],[0,.81,0],[0,1,0]],[[.048,.049],[.051,.045],[.042,.037],[.03,.025],[.024,.019]],tattooMaterial(side),{along:40});
       for(let j=0;j<2;j++)stroke(lower,[[-.026,.1+j*.036,.038],[0,.085+j*.036,.049],[.026,.1+j*.036,.038]],.00038,creases,16);
@@ -24747,10 +24804,14 @@ void main() {
       const elbow=shoulder.clone().addScaledVector(axis,along).addScaledVector(bend,height);
       poseSegment(a.upper,shoulder,elbow);poseSegment(a.lower,elbow,wrist);
     }
+    let selector=0;
     const wheelLocal=V(),torsoPivot=V(0,1.115,-.255);
     const data={root,head,torso,leftHand,rightHand,arms,boots,articulated,face,belt,tongue,reflectiveShirt:shirt,setBelt,update:null};
     data.update=function(dt,state,input,time,firstPerson){
       head.visible=!firstPerson;
+      const phase=(time+1.1)%8.7;
+      const blink=Math.max(gauss(phase,3.1,.067),gauss(phase,7.84,.069));
+      eyes.scale.y=1-.97*blink;eyes.position.y=.007*blink;
       const breath=Math.sin(time*1.48)*.0018;
       const throttle=(input.forward?1:0)-(input.reverse?1:0);
       const steerIntent=(input.left?1:0)-(input.right?1:0);
@@ -24763,21 +24824,22 @@ void main() {
       // Lean around the hips, not the floor. Head and shoulders follow this frame.
       torso.position.copy(torsoPivot).sub(torsoPivot.clone().applyQuaternion(torso.quaternion));
       torso.position.y+=breath;
-      head.position.set(0,1.784,-.206).applyQuaternion(torso.quaternion).add(torso.position);
+      head.position.set(0,1.772,-.206).applyQuaternion(torso.quaternion).add(torso.position);
       head.rotation.z=MathUtils.damp(head.rotation.z,torso.rotation.z-steeringBodyLean*.22,6,dt);
-      head.rotation.y=MathUtils.damp(head.rotation.y,(state.v<-.04?-.34:state.steer*.09)+steerIntent*.026,5.5,dt);
-      head.rotation.x=MathUtils.damp(head.rotation.x,torso.rotation.x+Math.sin(time*.61)*.008-accelLean*.16,6,dt);
-      // Stronger arm travel and body compensation keep the seated operator
-      // closer to a human driver instead of a rigid toy-like pose.
-      const angle=2.58-state.steer*.78+Math.sin(time*5.2)*Math.min(.04,Math.abs(state.v)*.12);
-      wheelLocal.set(Math.sin(angle)*.164,.012,Math.cos(angle)*.164);
-      truck.steeringWheel.parent.updateWorldMatrix(true,false);
-      truck.steeringWheel.parent.localToWorld(wheelLocal);root.worldToLocal(wheelLocal);
-      leftHand.position.copy(wheelLocal).add(V(0,.003*steerIntent,.002*Math.abs(state.steer)));
-      leftHand.rotation.set(-.56+Math.abs(state.steer)*.07,angle-Math.PI,-state.steer*.1);leftHand.updateWorldMatrix(true,true);
-      const controlStick=Math.abs(shiftIntent)>.01?truck.joysticks[1]:(Math.abs(liftIntent)>.01?truck.joysticks[0]:truck.joysticks[0]);
+      head.rotation.y=MathUtils.damp(head.rotation.y,(state.v<-.04?-.94:state.steer*.26)+steerIntent*.026,5.5,dt);
+      head.rotation.x=MathUtils.damp(head.rotation.x,torso.rotation.x+.064-.39*ramp((state.fork-.65)/2.35)+Math.sin(time*.61)*.008-accelLean*.16,6,dt);
+      // Use the spinner handle in wheel coordinates, including column tilt.
+      wheelLocal.set(.112,.067,-.114);
+      truck.steeringWheel.localToWorld(wheelLocal);root.worldToLocal(wheelLocal);
+      leftHand.position.copy(wheelLocal);
+      leftHand.rotation.set(-.31+wheelLocal.z*.55,Math.atan2(wheelLocal.x-.203,wheelLocal.z+.216),-.08);
+      leftHand.updateWorldMatrix(true,true);
+      const controlStick=truck.joysticks[0];
       const knob=V(0,.102,0);controlStick.updateWorldMatrix(true,false);controlStick.localToWorld(knob);root.worldToLocal(knob);
-      rightHand.position.copy(knob).add(V(.014+.009*shiftIntent,.016+.006*liftIntent,-.009+.006*Math.abs(liftIntent)));
+      const sideKnob=V(0,.102,0);
+      truck.joysticks[1].localToWorld(sideKnob);root.worldToLocal(sideKnob);
+      selector=MathUtils.damp(selector,Math.abs(shiftIntent),17,dt);
+      rightHand.position.copy(knob).lerp(sideKnob,selector).add(V(.014+.009*shiftIntent,.016+.006*liftIntent,-.009+.006*Math.abs(liftIntent)));
       rightHand.rotation.set(-.16+controlStick.rotation.x+liftIntent*.1,shiftIntent*.24,-.2-shiftIntent*.1);rightHand.updateWorldMatrix(true,true);
       let beltReach=0;
       if(startPose){
@@ -24793,8 +24855,8 @@ void main() {
         head.rotation.x=.20*reach*(1-returnT);
         head.rotation.y=-.24*reach*(1-returnT);
       }
-      const leftShoulder=V(.203,1.538,-.216).applyQuaternion(torso.quaternion).add(torso.position);
-      const rightShoulder=V(-.203,1.538,-.216).applyQuaternion(torso.quaternion).add(torso.position);
+      const leftShoulder=V(.203,1.524,-.216).applyQuaternion(torso.quaternion).add(torso.position);
+      const rightShoulder=V(-.203,1.524,-.216).applyQuaternion(torso.quaternion).add(torso.position);
       solveArm(arms[0],leftHand,leftShoulder,V(.326,1.236,-.19).lerp(V(.338,1.29,-.11),Math.abs(state.steer)));
       solveArm(arms[1],rightHand,rightShoulder,V(-.292,1.262,-.28).lerp(V(-.336,1.315,.14),beltReach).lerp(V(-.305,1.278,.02),Math.min(1,Math.abs(liftIntent)+Math.abs(shiftIntent))));
       boots[1].rotation.x=(truck.pedals[1].rotation.x+.3)*.43;
@@ -25675,7 +25737,7 @@ void main() {
     }
     reset() {
       this.state={x:2,z:-10.4,yaw:0,v:0,steer:0,fork:.045,shift:0,loaded:null,grip:null};
-      this.running=false;this.released=null;this.time=0;this.collisionCooldown=0;
+      this.valve=0;this.running=false;this.released=null;this.time=0;this.collisionCooldown=0;
       this.forkBlocked=false;this.shiftBlocked=false;this.maxSpeed=this.speedLimit();
     }
     speedLimit() {
@@ -25771,8 +25833,11 @@ void main() {
       if(i.shiftCenter)shift=moveToward(s.shift||0,0,dt*SETTINGS.shiftSpeed);
       else if(side)shift=clamp2((s.shift||0)+side*dt*SETTINGS.shiftSpeed,-SETTINGS.shiftRange,SETTINGS.shiftRange);
       if(shift!==null&&Math.abs(shift-s.shift)>.0000001)this.shiftBlocked=!!this.moveSafely({...s,shift},['shift'],true);
+      // Valve opening ramps up, release stops immediately for precise placement.
+      this.valve=lift ? moveToward(this.valve*lift>0?this.valve:0,lift,dt*6) : 0;
       if(lift){
-        const fork=clamp2(s.fork+lift*dt*(s.loaded?.3:.43),s.loaded?SETTINGS.supportOffset:SETTINGS.minFork,SETTINGS.maxFork);
+        const hydraulicSpeed=Math.abs(this.valve)*(s.loaded?.3:.43);
+        const fork=clamp2(s.fork+lift*dt*hydraulicSpeed,s.loaded?SETTINGS.supportOffset:SETTINGS.minFork,SETTINGS.maxFork);
         if(Math.abs(fork-s.fork)>.0000001)this.forkBlocked=!!this.moveSafely({...s,fork},['fork'],true);
       }
       if(s.loaded)Object.assign(s.loaded,carriedPose(s));
@@ -25993,7 +26058,7 @@ void main() {
   function createPhotoWarehouse(scene2,mobile2) {
     const root=new Group();root.name='galpao_anexo_2';scene2.add(root);
     const obstacles=[],slots=[],slotMarkers=[],racks=[],m=getPhotoMaterials();
-    const floorMat=createFloorMaterial();floorMat.color.set('#bcbcad');floorMat.roughness=.86;
+    const floorMat=createFloorMaterial();floorMat.color.set('#bcbcad');floorMat.roughness=.74;
     const floor=new Mesh(new PlaneGeometry(24,32),floorMat);floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;root.add(floor);
     const seam=new MeshStandardMaterial({color:'#77786c',roughness:1});
     for(let x=-12;x<=12;x+=4)box(root,.009,.002,32,x,.001,0,seam);
@@ -26435,8 +26500,9 @@ void main() {
   world.palletMeshes.forEach(m=>{const base=m.getObjectByName("pallet_structure");batchStatic(m,new Set([base]));batchStatic(base);preparePalletDamage(m);});
   world.slotMarkers.forEach(({ marker }) => batchStatic(marker));
   var operator = createSeatedOperator(truck);
-  batchStatic(operator.root, new Set(operator.articulated));
-  for (const part of operator.articulated) batchStatic(part);
+  const operatorParts=new Set(operator.articulated);
+  batchStatic(operator.root,operatorParts);
+  for (const part of operator.articulated) batchStatic(part,operatorParts);
   var exercise = new StorageTimer();
   // Dois fachos brancos projetam luz sobre piso, cargas e estruturas.
   // Não dependem do estado de tração: parar, abrir a ajuda ou não ter dado
@@ -26453,6 +26519,14 @@ void main() {
   glowGradient.addColorStop(1,'rgba(187,223,255,0)');
   glowContext.fillStyle=glowGradient;glowContext.fillRect(0,0,64,64);
   const glowTexture=new CanvasTexture(glowCanvas);glowTexture.colorSpace=SRGBColorSpace;
+  // Soft spill around the diffusers. Share geometry and one material.
+  const diffuserGlow=new MeshBasicMaterial({map:glowTexture,transparent:true,depthWrite:false,blending:AdditiveBlending});
+  const diffuserPlane=new PlaneGeometry(1.85,1.85);
+  const diffusers=[];
+  for(const x of [-8,1,8])for(const z of [-11,-3,5,13]){
+    const halo=new Mesh(diffuserPlane,diffuserGlow);
+    halo.position.set(x,7.61,z);scene.add(halo);diffusers.push(halo);
+  }
   for(const [index,lamp] of [headlight,headlightRight].entries()){
     const mount=truck.lampMounts[index],side=index===0?-1:1;
     // A origem está fora da lente; o alvo acompanha o mesmo chassi.
@@ -26607,7 +26681,7 @@ void main() {
       b.setAttribute("aria-pressed", String(active));
     });
     $("#camera-hint").textContent = cameraHint[mode];
-    if(mode === "warehouse") {camera.position.set(6.6,3.4,-14.4);camera.lookAt(-2.2,4.2,3);}
+    if(mode === "warehouse") {camera.position.set(6.6,3.4,-14.4);camera.lookAt(-2.2,-.65,3);}
     if (mode === "cab") {
       cockpitYaw = 0;
       cockpitPitch = -0.40;
@@ -26632,7 +26706,7 @@ void main() {
       camera.fov=43;camera.position.set(eye.x,1.85,eye.z);camera.lookAt(at.x,1.26,at.z);camera.updateProjectionMatrix();cameraInitialized=false;return;
     }
     if (cameraMode === "warehouse") {
-      camera.fov=62;camera.position.set(6.6,3.4,-14.4);camera.lookAt(-2.2,4.2,3);
+      camera.fov=camera.aspect<1?72:56;camera.position.set(6.6,3.4,-14.4);camera.lookAt(-2.2,-.65,3);
     } else if (cameraMode === "cab") {
       camera.fov = mobile && innerWidth > innerHeight ? 80 : 72;
       truck.cockpit.updateWorldMatrix(true,false);
@@ -26906,6 +26980,7 @@ void main() {
     toastTimer = setTimeout(() => $("#toast").classList.remove("visible"), 3100);
   }
   function syncPallets() {
+    world.syncShadows();
     for(const p of world.pallets){
       const m=world.palletMeshes[p.id];updatePalletDamage(m,p);
       if(p.attached&&sim.state.loaded===p){
@@ -27028,8 +27103,8 @@ void main() {
   }
 
   var ceilingLights = [];
-  for (let x of mobile ? [0] : [-7,0,7]) for (let z of mobile ? [-3, 7] : [-3,5]) {
-    const lamp = new SpotLight("#d9eff5", 0, 22, 1.05, 0.92, 2);
+  for (let x of mobile ? [1] : [-8,1,8]) for (let z of [-8,8]) {
+    const lamp = new SpotLight("#d9eff5", 0, 24, 1.22, 0.83, 2);
     lamp.position.set(x, 7.55, z);
     lamp.target.position.set(x, 0, z);
     scene.add(lamp, lamp.target);
@@ -27037,7 +27112,7 @@ void main() {
   }
   var LIGHTING = {
     day: { bg: "#afb9b0", near: 38, far: 95, sky: "#e5e7d8", ground: "#6f705d", ambient: 1.1, key: 2.9, fill: 0.55, env: 0.75, exposure: 1.12, lamp: 3.5, glass: 0.8, ceiling: 24 },
-    night: { bg: "#12191e", near: 26, far: 75, sky: "#728693", ground: "#363832", ambient: 0.36, key: 0.06, fill: 0.08, env: 0.25, exposure: 1.17, lamp: 6, glass: 0.035, ceiling: 60 }
+    night: { bg: "#12191e", near: 26, far: 75, sky: "#b3cee5", ground: "#756e62", ambient: 0.74, key: 0.15, fill: 0.19, env: 0.48, exposure: 1.17, lamp: 6, glass: 0.035, ceiling: 66 }
   };
   // Environment clock: real São Paulo time or a fixed, user-selected hour.
   // This state is separate from the exercise timer and from the physics clock.
@@ -27126,14 +27201,14 @@ void main() {
     // Histerese: acende já no entardecer e não pisca próximo à transição.
     const on=lightsOn?day<.90:day<.80;
     lightsOn=on;
-    const power=on?MathUtils.lerp(90,155,1-day):0;
+    const power=on?MathUtils.lerp(62,98,1-day):0;
     headlight.intensity=power;headlightRight.intensity=power;
     for(const mat of truck.lamps)mat.emissiveIntensity=on?4.8:0;
     for(const mat of truck.ledEmitters)mat.color.set(on?'#f3faff':'#64737c');
     for(const mat of ledGlows)mat.opacity=on?.44:0;
     if(operator?.reflectiveShirt){
-      const ambientReflect=MathUtils.lerp(.05,.95,1-day);
-      const ledBoost=on?1.45:0;
+      const ambientReflect=MathUtils.lerp(.025,.22,1-day);
+      const ledBoost=on?.32:0;
       operator.reflectiveShirt.emissiveIntensity=ambientReflect+ledBoost;
     }
     $('#sp-lamps').textContent=on?'LED · LIGADOS':'LED · AUTOMÁTICOS';
@@ -27151,6 +27226,7 @@ void main() {
     const angle=(hours-6)/12*Math.PI;
     keyLight.position.set(-18*Math.cos(angle),4+24*Math.max(0,Math.sin(angle)),-9);
     keyLight.color.set('#ffb071').lerp(new Color('#fff4e4'),Math.min(1,t*1.35));
+    diffuserGlow.opacity=MathUtils.lerp(.29,.085,t);
     world.lampMaterial.emissiveIntensity=MathUtils.lerp(n.lamp,d.lamp,t);
     world.windowMaterial.emissiveIntensity=MathUtils.lerp(n.glass,d.glass,t);
     for(const lamp of ceilingLights)lamp.intensity=MathUtils.lerp(n.ceiling,d.ceiling,t);
@@ -27572,9 +27648,13 @@ void main() {
     for(const rack of world.racks)updateRackDamage(rack);
     truck.steeringAxle.rotation.y = -s.steer;
     truck.steeringWheel.rotation.y = s.steer * 3.5;
-    for (let w of [...truck.fronts, ...truck.rear]) w.spin.rotation.x += s.v * dt / w.r;
+    // The reference velocity is measured at the centre of the front axle.
+    const yawRate=s.v*Math.tan(s.steer)/SETTINGS.wheelbase;
+    for(const w of truck.fronts)w.spin.rotation.x+=(s.v-yawRate*w.hub.position.x)*dt/w.r;
+    const rearSpeed=s.v/Math.cos(s.steer);
+    for(const w of truck.rear)w.spin.rotation.x+=(rearSpeed-yawRate*w.hub.position.x)*dt/w.r;
     truck.joysticks[0].rotation.x = MathUtils.damp(truck.joysticks[0].rotation.x, sim.input.lift ? -0.25 : sim.input.lower ? 0.25 : 0, 14, dt);
-    truck.joysticks[1].rotation.x = MathUtils.damp(truck.joysticks[1].rotation.x, 0, 14, dt);
+    truck.joysticks[1].rotation.x = MathUtils.damp(truck.joysticks[1].rotation.x, sim.input.shiftLeft ? -.25 : sim.input.shiftRight ? .25 : 0, 14, dt);
     truck.pedals[1].rotation.x = MathUtils.damp(truck.pedals[1].rotation.x, sim.input.forward || sim.input.reverse ? -0.11 : -0.3, 12, dt);
     truck.pedals[0].rotation.x = MathUtils.damp(truck.pedals[0].rotation.x, Math.abs(s.v) < Math.abs(oldSpeed) - 1e-3 ? -0.1 : -0.3, 12, dt);
     let acceleration = (s.v - oldSpeed) / Math.max(0.01, dt);
@@ -27936,7 +28016,7 @@ void main() {
       hudAccum = 0;
     }
     if(damageView){const exposure=renderer.toneMappingExposure;renderer.toneMappingExposure=1.05;renderer.setRenderTarget(null);renderer.render(inspectionScene,camera);renderer.toneMappingExposure=exposure;}
-    else visual.render();
+    else {for(const halo of diffusers)halo.quaternion.copy(camera.quaternion);visual.render();}
     if (!autoOptimized && frameCount < 200) {
       frameCount++;
       totalFrameTime += dt;
